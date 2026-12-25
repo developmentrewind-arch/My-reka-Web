@@ -1,0 +1,12 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+
+# Jangan pernah commit kunci penandatangan atau hasil build
+*.jks
+*.keystore
+*.apk
+*.aab
+*.zip
