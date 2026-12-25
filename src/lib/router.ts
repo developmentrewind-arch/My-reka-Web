@@ -2,16 +2,23 @@ import { Mode, PrefsData, Route, RuleEntry } from '../types';
 import { Store } from './store';
 
 const BLOCK_HOSTS = [
+  'internetpositif.org',
+  'internetpositif.id',
+  'internet-positif.org',
+  'trustpositif.kominfo.go.id',
+  'trustpositif.komdigi.go.id',
+  'aduankonten.id',
+  'uzone.id',
+  'nawala.org',
+  'blockpage.id',
+];
+
+const BLOCK_KEYWORDS = [
   'internetpositif',
   'internet-positif',
   'trustpositif',
-  'blockpage',
-  'uzone.id',
-  'nawala',
   'aduankonten',
 ];
-
-const BLOCK_PREFIXES = ['block.', 'blocked.', 'blokir.', 'positif.'];
 
 const BLOCK_PHRASES = [
   'internet positif',
@@ -22,20 +29,22 @@ const BLOCK_PHRASES = [
   'situs yang anda akses',
   'diblokir oleh',
   'telah diblokir',
-  'komdigi',
-  'kominfo',
-  'nawala',
   'this site is blocked',
   'has been blocked',
   'you have been blocked',
   'not available in your country',
   'not available in your region',
   'unavailable for legal reasons',
-  'access denied',
-  'restricted in your',
+  'restricted in your country',
+  'restricted in your region',
 ];
 
-export const BLOCK_STATUS = new Set([403, 406, 451]);
+// Only HTTP 451 explicitly signals legal/geo/censorship blocking on its own.
+// 403/406 are commonly WAF/bot/login responses and must also match looksBlocked text.
+export const BLOCK_STATUS = new Set([451]);
+export const SOFT_BLOCK_STATUS = new Set([403, 406]);
+
+const MAX_BLOCK_PROBE_LENGTH = 1200;
 
 export class Router {
   private rules: Record<string, Mode>;
@@ -47,7 +56,11 @@ export class Router {
     this.store = store;
     this.prefs = prefs;
     this.rules = store.loadRules();
-    this.learned = store.loadLearned();
+    this.learned = new Set(
+      Array.from(store.loadLearned())
+        .map((h) => this.norm(h))
+        .filter((h) => this.isValidLearnableHost(h))
+    );
   }
 
   updatePrefs(prefs: PrefsData): void {
@@ -55,7 +68,21 @@ export class Router {
   }
 
   norm(host: string | null | undefined): string {
-    return (host ?? '').toLowerCase().replace(/^www\./, '');
+    return (host ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/^\[|\]$/g, '')
+      .replace(/:\d+$/, '')
+      .replace(/\.+$/, '')
+      .replace(/^www\./, '');
+  }
+
+  private isValidLearnableHost(host: string): boolean {
+    if (!host || !host.includes('.')) return false;
+    if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return false;
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return false;
+    if (host.includes(':')) return false;
+    return true;
   }
 
   private chain(host: string): string[] {
@@ -81,8 +108,9 @@ export class Router {
     return this.chain(this.norm(host)).some((h) => this.learned.has(h));
   }
 
-  routeFor(host: string | null | undefined): Route {
-    if (this.prefs.proxyAll) return 'PROXY';
+  routeFor(host: string | null | undefined, proxyAllOverride?: boolean): Route {
+    const useProxyAll = proxyAllOverride ?? this.prefs.proxyAll;
+    if (useProxyAll) return 'PROXY';
     switch (this.modeFor(host)) {
       case 'PROXY':
         return 'PROXY';
@@ -93,18 +121,21 @@ export class Router {
     }
   }
 
-  canLearn(host: string | null | undefined): boolean {
+  canLearn(host: string | null | undefined, proxyAllOverride?: boolean): boolean {
+    const h = this.norm(host);
+    const useProxyAll = proxyAllOverride ?? this.prefs.proxyAll;
     return (
+      this.isValidLearnableHost(h) &&
       this.prefs.autoRoute &&
-      !this.prefs.proxyAll &&
-      this.modeFor(host) === 'AUTO' &&
-      !this.isLearned(host)
+      !useProxyAll &&
+      this.modeFor(h) === 'AUTO' &&
+      !this.isLearned(h)
     );
   }
 
   learn(host: string | null | undefined): void {
     const h = this.norm(host);
-    if (!h) return;
+    if (!this.isValidLearnableHost(h)) return;
     this.learned.add(h);
     this.store.saveLearned(this.learned);
   }
@@ -121,6 +152,12 @@ export class Router {
     if (changed) this.store.saveLearned(this.learned);
   }
 
+  clearLearned(): void {
+    if (this.learned.size === 0) return;
+    this.learned.clear();
+    this.store.saveLearned(this.learned);
+  }
+
   setMode(host: string | null | undefined, mode: Mode): void {
     const h = this.norm(host);
     if (!h) return;
@@ -130,6 +167,8 @@ export class Router {
       this.store.saveLearned(this.learned);
     } else {
       this.rules[h] = mode;
+      this.learned.delete(h);
+      this.store.saveLearned(this.learned);
     }
     this.store.saveRules(this.rules);
   }
@@ -152,14 +191,17 @@ export class Router {
   }
 
   isBlockPage(host: string | null | undefined): boolean {
-    const h = (host ?? '').toLowerCase();
-    return (
-      BLOCK_HOSTS.some((item) => h.includes(item)) ||
-      BLOCK_PREFIXES.some((prefix) => h.startsWith(prefix))
-    );
+    const h = this.norm(host);
+    if (!h) return false;
+    if (BLOCK_HOSTS.some((item) => h === item || h.endsWith(`.${item}`))) return true;
+    const labels = h.split('.');
+    return labels.some((label) => BLOCK_KEYWORDS.includes(label));
   }
 
-  looksBlocked(text: string | null | undefined): boolean {
+  looksBlocked(text: string | null | undefined, rawTextLength?: number): boolean {
+    if (typeof rawTextLength === 'number' && rawTextLength > MAX_BLOCK_PROBE_LENGTH) {
+      return false;
+    }
     const t = (text ?? '').toLowerCase().trim();
     if (!t) return false;
     return BLOCK_PHRASES.some((phrase) => t.includes(phrase));

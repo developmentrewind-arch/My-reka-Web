@@ -59,6 +59,7 @@ export interface Tab {
   historyIndex: number;
   readerActive: boolean;
   readerHtml: string | null;
+  lastRoute?: Route | null;
 }
 
 export interface PrefsData {
@@ -84,6 +85,7 @@ export interface PrefsData {
   debugWeb: boolean;
   noCache: boolean;
   systemAutofill: boolean;
+  miniPlayer: boolean;
 }
 
 export interface RuleEntry {

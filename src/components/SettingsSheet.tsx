@@ -16,6 +16,7 @@ interface SettingsSheetProps {
   onOpenRules: () => void;
   onToggleProxyAll: (on: boolean) => void;
   onToggleAdBlock: (on: boolean) => void;
+  onToggleMiniPlayer: (on: boolean) => void;
   onUpdateBlocklist: () => void;
   onClearAllData: () => void;
   onChangeTextZoom: (next: number) => void;
@@ -38,6 +39,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   onOpenRules,
   onToggleProxyAll,
   onToggleAdBlock,
+  onToggleMiniPlayer,
   onUpdateBlocklist,
   onClearAllData,
   onChangeTextZoom,
@@ -55,6 +57,12 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
         title="Mesin pencari"
         value={engine.name}
         onClick={onPickSearchEngine}
+      />
+      <SheetToggle
+        title="Pemutar mini video"
+        checked={prefs.miniPlayer}
+        sub="Tampilkan pemutar mini mengambang saat video diputar"
+        onChange={onToggleMiniPlayer}
       />
 
       <SheetSection text="Akses otomatis" />

@@ -225,7 +225,9 @@ export const VIDEO_MINI_PLAYER_JS = `(() => {
     volume.value = String(video.muted ? 0 : video.volume);
     panel.style.display = 'flex';
   };
+  const isEnabled = () => window.__modeslMiniPlayerEnabled === true;
   document.addEventListener('play', event => {
+    if (!isEnabled()) return;
     if (event.target instanceof HTMLVideoElement) minimize(event.target);
   }, true);
   document.addEventListener('pause', event => {
@@ -234,6 +236,7 @@ export const VIDEO_MINI_PLAYER_JS = `(() => {
     }
   }, true);
   const scan = root => {
+    if (!isEnabled()) return;
     if (root instanceof HTMLVideoElement) {
       if (!root.paused && !root.ended) minimize(root);
       return;
@@ -243,12 +246,24 @@ export const VIDEO_MINI_PLAYER_JS = `(() => {
       if (!video.paused && !video.ended) minimize(video);
     });
   };
+  window.__modeslSetMiniPlayerEnabled = enabled => {
+    const on = Boolean(enabled);
+    window.__modeslMiniPlayerEnabled = on;
+    if (!on) {
+      restore();
+    } else {
+      scan(document);
+    }
+  };
   if (typeof MutationObserver !== 'undefined') {
-    new MutationObserver(records => records.forEach(record =>
-      record.addedNodes.forEach(node => { if (node.nodeType === 1) scan(node); })
-    )).observe(document.documentElement, { childList: true, subtree: true });
+    new MutationObserver(records => {
+      if (!isEnabled()) return;
+      records.forEach(record =>
+        record.addedNodes.forEach(node => { if (node.nodeType === 1) scan(node); })
+      );
+    }).observe(document.documentElement, { childList: true, subtree: true });
   }
-  scan(document);
+  if (isEnabled()) scan(document);
 })();`;
 
 export const RTC_JS = `(function(){['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConnection','RTCDataChannel'].forEach(function(k){try{Object.defineProperty(window,k,{value:undefined,writable:false,configurable:false});}catch(e){}});try{if(navigator.mediaDevices){navigator.mediaDevices.getUserMedia=undefined;}}catch(e){}})();`;

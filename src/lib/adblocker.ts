@@ -117,8 +117,19 @@ class AdBlockerEngine {
     return this.domains.size;
   }
 
+  private normalizeHost(host: string | null | undefined): string {
+    if (!host) return '';
+    return host
+      .trim()
+      .toLowerCase()
+      .replace(/^\[|\]$/g, '')
+      .replace(/:\d+$/, '')
+      .replace(/\.+$/, '')
+      .replace(/^www\./, '');
+  }
+
   isVerificationUrl(host: string | null | undefined, pathAndQuery: string): boolean {
-    const h = host?.toLowerCase();
+    const h = this.normalizeHost(host);
     if (!h) return false;
     if (KNOWN_VERIFICATION_PROVIDERS.some((p) => h === p || h.endsWith(`.${p}`))) {
       return true;
@@ -133,8 +144,8 @@ class AdBlockerEngine {
   }
 
   isBlocked(host: string | null | undefined): boolean {
-    let h = host?.toLowerCase();
-    if (!h) return false;
+    let h = this.normalizeHost(host);
+    if (!h || h === 'localhost' || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(h)) return false;
     while (h.includes('.')) {
       if (this.domains.has(h)) return true;
       h = h.slice(h.indexOf('.') + 1);
@@ -152,11 +163,8 @@ class AdBlockerEngine {
     return !isMainFrame && AD_URL_PATTERN.test(pathAndQuery);
   }
 
-  isAdUrl(host: string | null | undefined, pathAndQuery: string): boolean {
-    return (
-      !this.isVerificationUrl(host, pathAndQuery) &&
-      (this.isBlocked(host) || AD_URL_PATTERN.test(pathAndQuery))
-    );
+  isAdUrl(host: string | null | undefined, pathAndQuery: string, isMainFrame = false): boolean {
+    return this.shouldBlockRequest(host, pathAndQuery, isMainFrame);
   }
 
   incrementBlocked(by = 1): number {

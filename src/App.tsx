@@ -12,7 +12,7 @@ import { TabsModal } from './components/TabsModal';
 import { WebViewport } from './components/WebViewport';
 import { adBlocker, COSMETIC_SCRIPT } from './lib/adblocker';
 import { loadPrefs, savePrefs } from './lib/prefs';
-import { BLOCK_STATUS, Router } from './lib/router';
+import { BLOCK_STATUS, Router, SOFT_BLOCK_STATUS } from './lib/router';
 import { RTC_JS, ScriptManager, VIDEO_MINI_PLAYER_JS } from './lib/scripts';
 import { defaultStore, storeForProfile } from './lib/store';
 import {
@@ -145,7 +145,7 @@ export function App() {
   const bumpStore = useCallback(() => setStoreVersion((v) => v + 1), []);
 
   const [suUnlocked, setSuUnlocked] = useState(false);
-  const [proxyAllBeforeSu, setProxyAllBeforeSu] = useState<boolean | null>(null);
+  const [suProxyActive, setSuProxyActive] = useState(false);
   const [reqLogs, setReqLogs] = useState<string[]>([]);
 
   const [speaking, setSpeaking] = useState(false);
@@ -169,6 +169,38 @@ export function App() {
   const snackTimer = useRef<number | null>(null);
   const addressRef = useRef<HTMLInputElement | null>(null);
   const iframeRefs = useRef<Record<string, HTMLIFrameElement | null>>({});
+  const abortControllersRef = useRef<Record<string, AbortController>>({});
+
+  // Live refs so async navigation & tab switching never read stale closures
+  const prefsRef = useRef<PrefsData>(prefs);
+  prefsRef.current = prefs;
+  const tabsRef = useRef<Tab[]>(tabs);
+  tabsRef.current = tabs;
+  const suProxyActiveRef = useRef<boolean>(suProxyActive);
+  suProxyActiveRef.current = suProxyActive;
+  const activeTabIdRef = useRef<string>(activeTabId);
+  activeTabIdRef.current = activeTabId;
+
+  const setSuProxy = useCallback((value: boolean) => {
+    suProxyActiveRef.current = value;
+    setSuProxyActive(value);
+  }, []);
+
+  const effectiveProxyAllFor = useCallback((isSuperUser: boolean, proxyAllOverride?: boolean) => {
+    if (typeof proxyAllOverride === 'boolean') return proxyAllOverride;
+    const base = prefsRef.current.proxyAll;
+    return isSuperUser ? base || suProxyActiveRef.current : base;
+  }, []);
+
+  const computeRouteForTab = useCallback(
+    (tab: Tab, urlOverride?: string, proxyAllOverride?: boolean): Route => {
+      const targetUrl = urlOverride ?? tab.url;
+      const host = targetUrl ? hostOf(targetUrl) : null;
+      const useProxyAll = effectiveProxyAllFor(Boolean(tab.profileId), proxyAllOverride);
+      return routerRef.current.routeFor(host, useProxyAll);
+    },
+    [effectiveProxyAllFor]
+  );
 
   const snack = useCallback((msg: string) => {
     setSnackMsg(msg);
@@ -179,10 +211,26 @@ export function App() {
   const updatePref = useCallback(<K extends keyof PrefsData>(key: K, value: PrefsData[K]) => {
     setPrefs((prev) => {
       const next = { ...prev, [key]: value };
+      prefsRef.current = next;
+      routerRef.current.updatePrefs(next);
       savePrefs(next);
       return next;
     });
   }, []);
+
+  const toggleMiniPlayer = useCallback(
+    (on: boolean) => {
+      updatePref('miniPlayer', on);
+      Object.values(iframeRefs.current).forEach((iframe) => {
+        iframe?.contentWindow?.postMessage(
+          { type: 'modesl:mini-player', enabled: on },
+          '*'
+        );
+      });
+      snack(on ? 'Pemutar mini video diaktifkan' : 'Pemutar mini video dimatikan');
+    },
+    [updatePref, snack]
+  );
 
   // Load initial blocklist
   useEffect(() => {
@@ -283,10 +331,24 @@ export function App() {
   }, []);
 
   const go = useCallback(
-    async (tabId: string, rawUrl: string, pushHistory = true, desktopOverride?: boolean) => {
-      const tabSnapshot = tabs.find((t) => t.id === tabId);
+    async (
+      tabId: string,
+      rawUrl: string,
+      pushHistory = true,
+      desktopOverride?: boolean,
+      options?: {
+        isRetry?: boolean;
+        forceRoute?: Route;
+        isSuperUserOverride?: boolean;
+        proxyAllOverride?: boolean;
+      }
+    ) => {
+      const livePrefs = prefsRef.current;
+      const tabSnapshot = tabsRef.current.find((t) => t.id === tabId);
       const desktop = desktopOverride ?? tabSnapshot?.desktop ?? false;
-      const retried = tabSnapshot?.retried ?? false;
+      const isSuperUser = options?.isSuperUserOverride ?? Boolean(tabSnapshot?.profileId);
+      const retried = options?.isRetry ?? false;
+      const useProxyAll = effectiveProxyAllFor(isSuperUser, options?.proxyAllOverride);
 
       let parsed: URL;
       try {
@@ -297,33 +359,45 @@ export function App() {
       }
 
       const host = parsed.host;
+      const cleanHost = routerRef.current.norm(host);
       const pathAndQuery = parsed.pathname + parsed.search;
 
-      // AdBlocker main-frame check
-      if (prefs.adBlock && adBlocker.isAdUrl(host, pathAndQuery)) {
+      // AdBlocker main-frame check: only block explicit ad/tracker domains, never path/query keywords
+      if (livePrefs.adBlock && adBlocker.shouldBlockRequest(host, pathAndQuery, true)) {
         setBlockedCount(adBlocker.incrementBlocked(1));
         snack('Alamat iklan/pelacak diblokir');
         return;
       }
 
-      if (routerRef.current.isBlockPage(host)) {
-        const reachable = await checkProxyReachable(prefs.proxyUrl);
+      // Cancel any previous in-flight request for this tab
+      abortControllersRef.current[tabId]?.abort();
+      const controller = new AbortController();
+      abortControllersRef.current[tabId] = controller;
+
+      let targetRoute: Route =
+        options?.forceRoute ?? routerRef.current.routeFor(host, useProxyAll);
+
+      // Only pre-switch to proxy on confirmed ISP block-page domains
+      if (targetRoute === 'DIRECT' && routerRef.current.isBlockPage(host)) {
+        const reachable = await checkProxyReachable(livePrefs.proxyUrl);
+        if (controller.signal.aborted) return;
         if (reachable) {
-          routerRef.current.learn(host);
-          bumpStore();
+          targetRoute = 'PROXY';
           snack('Situs diblokir. Dialihkan otomatis lewat proxy.');
         } else {
-          snack('Situs ini tampaknya diblokir. Sambungkan proxy (mis. Orbot) agar dibuka otomatis.');
-          return;
+          snack(
+            'Situs ini tampaknya diblokir. Sambungkan proxy (mis. Orbot) agar dibuka otomatis.'
+          );
         }
       }
 
-      const targetRoute = routerRef.current.routeFor(host);
-      setRoute(targetRoute);
+      if (activeTabIdRef.current === tabId) {
+        setRoute(targetRoute);
+      }
 
-      if (prefs.debugWeb) {
+      if (livePrefs.debugWeb) {
         setReqLogs((prev) =>
-          [`GET ${host}${parsed.pathname.slice(0, 60)}`, ...prev].slice(0, 80)
+          [`GET ${host}${parsed.pathname.slice(0, 60)} (${targetRoute})`, ...prev].slice(0, 80)
         );
       }
 
@@ -344,6 +418,8 @@ export function App() {
           loaded: true,
           loading: true,
           progress: 25,
+          retried,
+          lastRoute: targetRoute,
           readerActive: false,
           readerHtml: null,
           history: nextHistory,
@@ -358,20 +434,27 @@ export function App() {
         .forPage(host, false)
         .map((s) => scriptsRef.current.wrap(s));
 
+      const strictProxy = isSuperUser && livePrefs.suStrictProxy;
+
       try {
         const resp = await fetch('/api/browse', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             url: rawUrl,
             userAgent: uaFor(desktop),
-            sendDnt: prefs.sendDnt,
-            noCache: prefs.noCache,
-            textZoom: prefs.textZoom,
-            highContrast: prefs.highContrast,
-            looseText: prefs.looseText,
-            cosmeticScript: prefs.adBlock ? COSMETIC_SCRIPT : '',
+            sendDnt: livePrefs.sendDnt,
+            noCache: livePrefs.noCache,
+            route: targetRoute,
+            proxyUrl: livePrefs.proxyUrl,
+            strictProxy,
+            textZoom: livePrefs.textZoom,
+            highContrast: livePrefs.highContrast,
+            looseText: livePrefs.looseText,
+            cosmeticScript: livePrefs.adBlock ? COSMETIC_SCRIPT : '',
             miniPlayerScript: VIDEO_MINI_PLAYER_JS,
+            miniPlayerEnabled: livePrefs.miniPlayer,
             rtcScript: targetRoute === 'PROXY' ? RTC_JS : '',
             earlyScripts,
             lateScripts,
@@ -380,40 +463,79 @@ export function App() {
 
         const data = (await resp.json()) as {
           finalUrl?: string;
+          originalHost?: string;
+          finalHost?: string;
           status?: number;
           title?: string;
           html?: string;
           textSample?: string;
+          rawTextLength?: number;
+          usedRoute?: Route;
+          proxyFallback?: boolean;
+          code?: string;
           error?: string;
         };
 
+        if (controller.signal.aborted) return;
+
         if (!resp.ok || !data.html) {
-          throw new Error(data.error || `HTTP ${resp.status}`);
+          const err = new Error(data.error || `HTTP ${resp.status}`) as Error & {
+            code?: string;
+          };
+          err.code = data.code;
+          throw err;
+        }
+
+        const effectiveUsedRoute: Route = data.usedRoute ?? targetRoute;
+        if (data.proxyFallback && targetRoute === 'PROXY') {
+          if (isSuperUser && !strictProxy) {
+            setSuProxy(false);
+          }
+          if (activeTabIdRef.current === tabId) {
+            setRoute('DIRECT');
+          }
         }
 
         const finalUrl = data.finalUrl || rawUrl;
-        const finalHost = hostOf(finalUrl);
+        const originalHost = routerRef.current.norm(data.originalHost || cleanHost);
+        const finalHost = routerRef.current.norm(data.finalHost || hostOf(finalUrl) || cleanHost);
         const statusCode = data.status ?? 200;
 
-        const looksBlocked =
-          BLOCK_STATUS.has(statusCode) ||
-          routerRef.current.isBlockPage(finalHost) ||
-          routerRef.current.looksBlocked(data.textSample);
+        const redirectedToBlockHost =
+          finalHost !== originalHost && routerRef.current.isBlockPage(finalHost);
+        const shortTextBlocked = routerRef.current.looksBlocked(
+          data.textSample,
+          data.rawTextLength
+        );
+        const hardBlocked = BLOCK_STATUS.has(statusCode);
+        const softBlocked = SOFT_BLOCK_STATUS.has(statusCode) && shortTextBlocked;
+        const looksBlocked = redirectedToBlockHost || hardBlocked || softBlocked || shortTextBlocked;
 
-        if (targetRoute === 'DIRECT' && looksBlocked && !retried && routerRef.current.canLearn(host)) {
-          const ok = await checkProxyReachable(prefs.proxyUrl);
+        if (
+          effectiveUsedRoute === 'DIRECT' &&
+          looksBlocked &&
+          !retried &&
+          routerRef.current.canLearn(cleanHost, useProxyAll)
+        ) {
+          const ok = await checkProxyReachable(livePrefs.proxyUrl);
+          if (controller.signal.aborted) return;
           if (ok) {
-            routerRef.current.learn(host);
+            routerRef.current.learn(cleanHost);
             bumpStore();
             snack('Situs diblokir. Dialihkan otomatis lewat proxy.');
-            updateTab(tabId, (t) => ({ ...t, retried: true }));
-            go(tabId, finalUrl, false, desktop);
+            await go(tabId, finalUrl, false, desktop, {
+              isRetry: true,
+              forceRoute: 'PROXY',
+              isSuperUserOverride: isSuperUser,
+            });
             return;
-          } else {
-            snack('Situs ini tampaknya diblokir. Sambungkan proxy (mis. Orbot) agar dibuka otomatis.');
           }
-        } else if (targetRoute === 'PROXY' && retried && looksBlocked) {
-          routerRef.current.forget(host);
+          snack(
+            'Situs ini tampaknya diblokir. Sambungkan proxy (mis. Orbot) agar dibuka otomatis.'
+          );
+        } else if (effectiveUsedRoute === 'PROXY' && retried && looksBlocked) {
+          // Even through proxy it's blocked: forget wrong learned rule
+          routerRef.current.forget(cleanHost);
           bumpStore();
         }
 
@@ -425,6 +547,8 @@ export function App() {
           htmlContent: data.html ?? '',
           loading: false,
           progress: 100,
+          retried,
+          lastRoute: effectiveUsedRoute,
           errorUrl: null,
           errorMessage: null,
         }));
@@ -434,28 +558,63 @@ export function App() {
           bumpStore();
         }
       } catch (err) {
-        if (targetRoute === 'DIRECT' && !retried && routerRef.current.canLearn(host)) {
-          const ok = await checkProxyReachable(prefs.proxyUrl);
+        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          return;
+        }
+
+        const errCode = (err as { code?: string })?.code;
+
+        if (
+          targetRoute === 'DIRECT' &&
+          !retried &&
+          routerRef.current.canLearn(cleanHost, useProxyAll)
+        ) {
+          const ok = await checkProxyReachable(livePrefs.proxyUrl);
+          if (controller.signal.aborted) return;
           if (ok) {
-            routerRef.current.learn(host);
+            routerRef.current.learn(cleanHost);
             bumpStore();
             snack('Situs diblokir. Dialihkan otomatis lewat proxy.');
-            updateTab(tabId, (t) => ({ ...t, retried: true }));
-            go(tabId, rawUrl, false, desktop);
+            await go(tabId, rawUrl, false, desktop, {
+              isRetry: true,
+              forceRoute: 'PROXY',
+              isSuperUserOverride: isSuperUser,
+            });
             return;
           }
         }
 
-        if (targetRoute === 'PROXY' && tabSnapshot?.profileId && !prefs.suStrictProxy && prefs.proxyAll) {
-          updatePref('proxyAll', false);
-          snack('Proxy tidak merespons. Super User dialihkan ke koneksi langsung (IP asli tidak disamarkan).');
-          go(tabId, rawUrl, false, desktop);
+        // If proxy failed on a non-strict Super User session or auto-learned domain, fall back cleanly to DIRECT
+        if (targetRoute === 'PROXY' && !retried && !strictProxy && errCode !== 'PROXY_UNREACHABLE') {
+          if (routerRef.current.isLearned(cleanHost)) {
+            routerRef.current.forget(cleanHost);
+            bumpStore();
+          }
+          if (isSuperUser) {
+            setSuProxy(false);
+            snack(
+              'Proxy tidak merespons. Super User dialihkan ke koneksi langsung (IP asli tidak disamarkan).'
+            );
+          }
+          await go(tabId, rawUrl, false, desktop, {
+            isRetry: true,
+            forceRoute: 'DIRECT',
+            isSuperUserOverride: isSuperUser,
+            proxyAllOverride: false,
+          });
           return;
+        }
+
+        if (targetRoute === 'PROXY' && retried && routerRef.current.isLearned(cleanHost)) {
+          routerRef.current.forget(cleanHost);
+          bumpStore();
         }
 
         const msg =
           targetRoute === 'PROXY'
-            ? 'Gagal lewat proxy. Pastikan Orbot atau proxy Anda tersambung (Pengaturan → Akses otomatis).'
+            ? err instanceof Error && err.message
+              ? err.message
+              : 'Gagal lewat proxy. Pastikan Orbot atau proxy Anda tersambung (Pengaturan → Akses otomatis).'
             : `Periksa koneksi internet. Bila situs diblokir, atur proxy di Pengaturan → Akses otomatis. (${
                 err instanceof Error ? err.message : 'Gagal memuat'
               })`;
@@ -464,36 +623,61 @@ export function App() {
           ...t,
           loading: false,
           progress: 0,
+          lastRoute: targetRoute,
           errorUrl: rawUrl,
           errorMessage: msg,
         }));
       }
     },
     [
-      tabs,
-      prefs.adBlock,
-      prefs.proxyUrl,
-      prefs.debugWeb,
-      prefs.sendDnt,
-      prefs.noCache,
-      prefs.textZoom,
-      prefs.highContrast,
-      prefs.looseText,
-      prefs.suStrictProxy,
-      prefs.proxyAll,
+      effectiveProxyAllFor,
       uaFor,
       checkProxyReachable,
       updateTab,
-      updatePref,
       bumpStore,
+      setSuProxy,
       snack,
     ]
+  );
+
+  const switchTab = useCallback(
+    (target: Tab, options?: { autoRefresh?: boolean; isSuperUserOverride?: boolean; proxyAllOverride?: boolean }) => {
+      const prevTab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+      const switchingContext =
+        Boolean(prevTab?.profileId) !== Boolean(target.profileId);
+
+      activeTabIdRef.current = target.id;
+      setActiveTabId(target.id);
+
+      const isSu = options?.isSuperUserOverride ?? Boolean(target.profileId);
+      const targetRoute = computeRouteForTab(target, target.url, options?.proxyAllOverride);
+      setRoute(targetRoute);
+
+      const shouldAutoRefresh =
+        options?.autoRefresh ??
+        (!target.isStart &&
+          Boolean(target.url) &&
+          (!target.loaded ||
+            switchingContext ||
+            Boolean(target.errorUrl) ||
+            (target.lastRoute !== undefined && target.lastRoute !== targetRoute)));
+
+      if (shouldAutoRefresh && !target.isStart && target.url) {
+        void go(target.id, target.url, false, target.desktop, {
+          isRetry: false,
+          forceRoute: targetRoute,
+          isSuperUserOverride: isSu,
+          proxyAllOverride: options?.proxyAllOverride,
+        });
+      }
+    },
+    [computeRouteForTab, go]
   );
 
   // Restore active tab if it had a saved URL and isn't loaded yet
   useEffect(() => {
     if (currentTab && !currentTab.isStart && !currentTab.loaded && !currentTab.loading && currentTab.url) {
-      go(currentTab.id, currentTab.url, false);
+      void go(currentTab.id, currentTab.url, false);
     }
   }, [currentTab, go]);
 
@@ -503,56 +687,82 @@ export function App() {
       const url = toUrl(input);
       if (!url) return;
       updateTab(currentTab.id, (t) => ({ ...t, retried: false }));
-      go(currentTab.id, url);
+      void go(currentTab.id, url, true, currentTab.desktop, { isRetry: false });
     },
     [currentTab, toUrl, updateTab, go]
   );
 
   const newTab = useCallback(
     (select = true, profileOverride?: BrowserProfile | null, url = '') => {
+      const active = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
       const profile =
         profileOverride !== undefined
           ? profileOverride
-          : currentTab?.profileId
-          ? { id: currentTab.profileId, name: currentTab.profileLabel || 'Profil' }
+          : active?.profileId
+          ? { id: active.profileId, name: active.profileLabel || 'Profil' }
           : null;
       const t = createTab(profile, url);
-      setTabs((prev) => [...prev, t]);
-      if (select) setActiveTabId(t.id);
+      tabsRef.current = [...tabsRef.current, t];
+      setTabs(tabsRef.current);
+      if (select) {
+        activeTabIdRef.current = t.id;
+        setActiveTabId(t.id);
+        setRoute(computeRouteForTab(t, url));
+      }
       if (url) {
-        setTimeout(() => go(t.id, url, false), 0);
+        setTimeout(() => void go(t.id, url, false), 0);
       }
       return t;
     },
-    [currentTab, go]
+    [computeRouteForTab, go]
   );
 
   const closeTab = useCallback(
     (tabToClose: Tab) => {
-      setTabs((prev) => {
-        const idx = prev.findIndex((t) => t.id === tabToClose.id);
-        if (idx < 0) return prev;
-        const next = prev.filter((t) => t.id !== tabToClose.id);
-        if (next.length === 0) {
-          const fresh = createTab(null);
-          setActiveTabId(fresh.id);
-          return [fresh];
-        }
-        if (tabToClose.id === currentTab?.id) {
-          const sameProfile = next.filter((t) => t.profileId === tabToClose.profileId);
-          if (sameProfile.length > 0) {
-            const pick = sameProfile[Math.min(idx, sameProfile.length - 1)];
-            setActiveTabId(pick.id);
-          } else {
-            if (tabToClose.profileId) setSuUnlocked(false);
-            const fallback = next.find((t) => !t.profileId) ?? next[0];
-            setActiveTabId(fallback.id);
+      abortControllersRef.current[tabToClose.id]?.abort();
+      delete abortControllersRef.current[tabToClose.id];
+
+      const prev = tabsRef.current;
+      const idx = prev.findIndex((t) => t.id === tabToClose.id);
+      if (idx < 0) return;
+      const next = prev.filter((t) => t.id !== tabToClose.id);
+
+      if (next.length === 0) {
+        const fresh = createTab(null);
+        tabsRef.current = [fresh];
+        setTabs([fresh]);
+        setSuUnlocked(false);
+        setSuProxy(false);
+        activeTabIdRef.current = fresh.id;
+        setActiveTabId(fresh.id);
+        setRoute(computeRouteForTab(fresh));
+        return;
+      }
+
+      const remainingSuTabs = next.filter((t) => Boolean(t.profileId));
+      if (remainingSuTabs.length === 0 && suProxyActiveRef.current) {
+        setSuProxy(false);
+        setSuUnlocked(false);
+      }
+
+      tabsRef.current = next;
+      setTabs(next);
+
+      if (tabToClose.id === activeTabIdRef.current) {
+        const sameProfile = next.filter((t) => t.profileId === tabToClose.profileId);
+        if (sameProfile.length > 0) {
+          switchTab(sameProfile[Math.min(idx, sameProfile.length - 1)]);
+        } else {
+          if (tabToClose.profileId) {
+            setSuUnlocked(false);
+            setSuProxy(false);
           }
+          const fallback = next.find((t) => !t.profileId) ?? next[0];
+          switchTab(fallback, { autoRefresh: !fallback.isStart && Boolean(fallback.url) });
         }
-        return next;
-      });
+      }
     },
-    [currentTab?.id]
+    [computeRouteForTab, setSuProxy, switchTab]
   );
 
   const shareText = useCallback(
@@ -819,10 +1029,11 @@ export function App() {
 
   const enterSuperUser = useCallback(
     async (profile: BrowserProfile) => {
-      const strict = prefs.suStrictProxy;
+      const livePrefs = prefsRef.current;
+      const strict = livePrefs.suStrictProxy;
       let proxyConfigured = false;
       try {
-        const u = new URL(prefs.proxyUrl);
+        const u = new URL(livePrefs.proxyUrl);
         const scheme = u.protocol.replace(':', '');
         const port = Number(u.port);
         proxyConfigured =
@@ -840,52 +1051,48 @@ export function App() {
       }
 
       const launch = (viaProxy: boolean, msg: string) => {
-        const existing = tabs.find((t) => t.profileId === profile.id);
-        if (proxyAllBeforeSu === null) {
-          setProxyAllBeforeSu(prefs.proxyAll);
-          updatePref('suProxyRestore', prefs.proxyAll ? '1' : '0');
-        }
-        const nextProxyAll = viaProxy || proxyAllBeforeSu === true;
-        updatePref('proxyAll', nextProxyAll);
-        setRoute(nextProxyAll ? 'PROXY' : 'DIRECT');
+        // Keep Super User proxy isolated from regular user prefs.proxyAll
+        setSuProxy(viaProxy);
+        const nextProxyAll = viaProxy || livePrefs.proxyAll;
+        const existing = tabsRef.current.find((t) => t.profileId === profile.id);
         if (existing) {
-          setActiveTabId(existing.id);
+          switchTab(existing, {
+            autoRefresh: !existing.isStart && Boolean(existing.url),
+            isSuperUserOverride: true,
+            proxyAllOverride: nextProxyAll,
+          });
         } else {
-          newTab(true, profile);
+          const created = newTab(true, profile);
+          setRoute(nextProxyAll ? 'PROXY' : 'DIRECT');
+          activeTabIdRef.current = created.id;
         }
         snack(msg);
         if (viaProxy) checkProxyEgress();
       };
 
-      if (strict) {
-        launch(true, `Profil ${profile.name} aktif; wajib lewat proxy.`);
-      } else if (!proxyConfigured) {
+      if (!proxyConfigured) {
         launch(
           false,
           `Profil ${profile.name} aktif tanpa proxy: IP asli Anda tidak disamarkan.`
         );
+        return;
+      }
+
+      const ok = await checkProxyReachable(livePrefs.proxyUrl);
+      if (ok) {
+        launch(true, `Profil ${profile.name} aktif; browser memakai proxy.`);
+      } else if (strict) {
+        snack(
+          `Mode wajib proxy aktif, tetapi proxy ${livePrefs.proxyUrl} tidak terjangkau. Profil ${profile.name} tidak dibuka.`
+        );
       } else {
-        const ok = await checkProxyReachable(prefs.proxyUrl);
-        if (ok) launch(true, `Profil ${profile.name} aktif; browser memakai proxy.`);
-        else
-          launch(
-            false,
-            `Proxy tidak terjangkau. Profil ${profile.name} berjalan langsung (IP asli tidak disamarkan).`
-          );
+        launch(
+          false,
+          `Proxy tidak terjangkau. Profil ${profile.name} berjalan langsung (IP asli tidak disamarkan).`
+        );
       }
     },
-    [
-      prefs.suStrictProxy,
-      prefs.proxyUrl,
-      prefs.proxyAll,
-      tabs,
-      proxyAllBeforeSu,
-      updatePref,
-      newTab,
-      checkProxyReachable,
-      checkProxyEgress,
-      snack,
-    ]
+    [setSuProxy, switchTab, newTab, checkProxyReachable, checkProxyEgress, snack]
   );
 
   const chooseSuperUserProfile = useCallback(() => {
@@ -975,18 +1182,24 @@ export function App() {
 
   const exitSuperUser = useCallback(() => {
     setSuUnlocked(false);
-    setTabs((prev) => {
-      const regular = prev.filter((t) => !t.profileId);
-      const next = regular.length > 0 ? regular : [createTab(null)];
-      setActiveTabId(next[0].id);
-      return next;
+    setSuProxy(false);
+    const prev = tabsRef.current;
+    prev
+      .filter((t) => Boolean(t.profileId))
+      .forEach((t) => {
+        abortControllersRef.current[t.id]?.abort();
+        delete abortControllersRef.current[t.id];
+      });
+    const regular = prev.filter((t) => !t.profileId);
+    const next = regular.length > 0 ? regular : [createTab(null)];
+    tabsRef.current = next;
+    setTabs(next);
+    switchTab(next[0], {
+      autoRefresh: !next[0].isStart && Boolean(next[0].url),
+      isSuperUserOverride: false,
+      proxyAllOverride: prefsRef.current.proxyAll,
     });
-    if (proxyAllBeforeSu !== null) {
-      updatePref('proxyAll', proxyAllBeforeSu);
-      updatePref('suProxyRestore', '');
-      setProxyAllBeforeSu(null);
-    }
-  }, [proxyAllBeforeSu, updatePref]);
+  }, [setSuProxy, switchTab]);
 
   const searchExtensions = useCallback(
     async (query: string | null, site: string | null) => {
@@ -1222,7 +1435,11 @@ export function App() {
         progress={currentTab?.progress ?? 0}
         route={route}
         siteRoutedViaProxy={
-          Boolean(currentHost) && routerRef.current.routeFor(currentHost) === 'PROXY'
+          Boolean(currentHost) &&
+          routerRef.current.routeFor(
+            currentHost,
+            effectiveProxyAllFor(Boolean(currentTab?.profileId))
+          ) === 'PROXY'
         }
         canGoBack={canGoBack}
         canGoForward={canGoForward}
@@ -1285,7 +1502,7 @@ export function App() {
           open={tabsOpen}
           tabs={tabs}
           currentTab={currentTab}
-          onSelect={(t) => setActiveTabId(t.id)}
+          onSelect={(t) => switchTab(t)}
           onCloseTab={closeTab}
           onNewTab={() => {
             newTab(true);
@@ -1306,15 +1523,20 @@ export function App() {
           host={currentHost}
           textZoom={prefs.textZoom}
           desktop={currentTab.desktop}
+          miniPlayer={prefs.miniPlayer}
           speaking={speaking}
           siteMode={routerRef.current.modeFor(currentHost)}
-          siteRoute={routerRef.current.routeFor(currentHost)}
+          siteRoute={routerRef.current.routeFor(
+            currentHost,
+            effectiveProxyAllFor(Boolean(currentTab.profileId))
+          )}
           siteLearned={routerRef.current.isLearned(currentHost)}
           onChangeTextZoom={(next) => updatePref('textZoom', next)}
           onToggleDesktop={(on) => {
             updateTab(currentTab.id, (t) => ({ ...t, desktop: on }));
             if (!currentTab.isStart) go(currentTab.id, currentTab.url, false, on);
           }}
+          onToggleMiniPlayer={toggleMiniPlayer}
           onPickRule={pickRule}
           onReaderMode={() => {
             iframeRefs.current[currentTab.id]?.contentWindow?.postMessage(
@@ -1501,7 +1723,8 @@ export function App() {
         }}
         onOpenRules={() => setRulesOpen(true)}
         onToggleProxyAll={(on) => {
-          const locked = Boolean(currentTab?.profileId) && prefs.suStrictProxy;
+          const isSu = Boolean(currentTab?.profileId);
+          const locked = isSu && prefs.suStrictProxy;
           const next = locked ? true : on;
           updatePref('proxyAll', next);
           if (locked && !on) {
@@ -1509,7 +1732,11 @@ export function App() {
           }
           if (currentTab && !currentTab.isStart) {
             updateTab(currentTab.id, (t) => ({ ...t, retried: false }));
-            go(currentTab.id, currentTab.url, false);
+            void go(currentTab.id, currentTab.url, false, currentTab.desktop, {
+              isRetry: false,
+              isSuperUserOverride: isSu,
+              proxyAllOverride: isSu ? next || suProxyActiveRef.current : next,
+            });
           }
         }}
         onToggleAdBlock={(on) => {
@@ -1518,6 +1745,7 @@ export function App() {
             go(currentTab.id, currentTab.url, false);
           }
         }}
+        onToggleMiniPlayer={toggleMiniPlayer}
         onUpdateBlocklist={async () => {
           snack('Mengunduh daftar blokir…');
           try {
@@ -1573,6 +1801,15 @@ export function App() {
             onPick: (i) => {
               routerRef.current.setMode(entry.host, modes[i]);
               bumpStore();
+              if (currentTab && !currentTab.isStart && currentTab.url) {
+                const activeHost = routerRef.current.norm(hostOf(currentTab.url));
+                const ruleHost = routerRef.current.norm(entry.host);
+                if (activeHost === ruleHost || activeHost.endsWith(`.${ruleHost}`)) {
+                  void go(currentTab.id, currentTab.url, false, currentTab.desktop, {
+                    isRetry: false,
+                  });
+                }
+              }
             },
           });
         }}
@@ -1590,6 +1827,16 @@ export function App() {
             },
           })
         }
+        onClearLearned={() => {
+          routerRef.current.clearLearned();
+          bumpStore();
+          snack('Aturan otomatis dihapus');
+          if (currentTab && !currentTab.isStart && currentTab.url) {
+            void go(currentTab.id, currentTab.url, false, currentTab.desktop, {
+              isRetry: false,
+            });
+          }
+        }}
       />
 
       {/* Super User Sheet */}
@@ -1614,15 +1861,40 @@ export function App() {
             title: 'Preset proxy',
             options: PROXY_PRESETS.map((p) => p.name),
             checked: PROXY_PRESETS.findIndex((p) => p.url === prefs.proxyUrl),
-            onPick: (i) => {
-              updatePref('proxyUrl', PROXY_PRESETS[i].url);
-              if (currentTab?.profileId) checkProxyEgress();
+            onPick: async (i) => {
+              const nextUrl = PROXY_PRESETS[i].url;
+              updatePref('proxyUrl', nextUrl);
+              if (currentTab?.profileId) {
+                const ok = await checkProxyReachable(nextUrl);
+                setSuProxy(ok);
+                if (ok) checkProxyEgress();
+                else snack('Proxy tidak terjangkau. Menggunakan koneksi langsung.');
+                if (!currentTab.isStart && currentTab.url) {
+                  void go(currentTab.id, currentTab.url, false, currentTab.desktop, {
+                    isRetry: false,
+                    isSuperUserOverride: true,
+                    proxyAllOverride: ok || prefsRef.current.proxyAll,
+                  });
+                }
+              }
             },
           })
         }
         onEditCustomProxy={() =>
-          editProxy(() => {
-            if (currentTab?.profileId) checkProxyEgress();
+          editProxy(async () => {
+            if (currentTab?.profileId) {
+              const ok = await checkProxyReachable(prefsRef.current.proxyUrl);
+              setSuProxy(ok);
+              if (ok) checkProxyEgress();
+              else snack('Proxy tidak terjangkau. Menggunakan koneksi langsung.');
+              if (!currentTab.isStart && currentTab.url) {
+                void go(currentTab.id, currentTab.url, false, currentTab.desktop, {
+                  isRetry: false,
+                  isSuperUserOverride: true,
+                  proxyAllOverride: ok || prefsRef.current.proxyAll,
+                });
+              }
+            }
           })
         }
         onToggleStrictProxy={(v) => updatePref('suStrictProxy', v)}

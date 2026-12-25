@@ -52,6 +52,7 @@ function buildBridgeScript(options: {
   finalUrl: string;
   cosmeticScript: string;
   miniPlayerScript: string;
+  miniPlayerEnabled: boolean;
   rtcScript: string;
   earlyScripts: string[];
   lateScripts: string[];
@@ -60,6 +61,7 @@ function buildBridgeScript(options: {
   return `<script>
 (function(){
   const cfg = ${payload};
+  window.__modeslMiniPlayerEnabled = Boolean(cfg.miniPlayerEnabled);
   const post = (msg) => {
     try { window.parent.postMessage(msg, '*'); } catch (_) {}
   };
@@ -235,6 +237,12 @@ function buildBridgeScript(options: {
         title: document.title || '',
         html: c.innerHTML
       });
+    } else if (data.type === 'modesl:mini-player') {
+      const enabled = Boolean(data.enabled);
+      window.__modeslMiniPlayerEnabled = enabled;
+      if (typeof window.__modeslSetMiniPlayerEnabled === 'function') {
+        window.__modeslSetMiniPlayerEnabled(enabled);
+      }
     }
   });
 })();
@@ -261,6 +269,34 @@ function buildInjectedHeadHtml(options: {
     `<style id="modesl-a11y-style">${a11yCss}</style>`;
 }
 
+async function checkTcpReachable(rawProxyUrl: string): Promise<boolean> {
+  try {
+    const parsed = new URL(rawProxyUrl);
+    const port = Number(parsed.port);
+    const host = parsed.hostname;
+    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
+      return false;
+    }
+    return await new Promise<boolean>((resolve) => {
+      const socket = net.createConnection({ host, port, timeout: 1500 });
+      socket.on('connect', () => {
+        socket.destroy();
+        resolve(true);
+      });
+      socket.on('timeout', () => {
+        socket.destroy();
+        resolve(false);
+      });
+      socket.on('error', () => {
+        socket.destroy();
+        resolve(false);
+      });
+    });
+  } catch {
+    return false;
+  }
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
@@ -272,11 +308,15 @@ async function startServer() {
       userAgent,
       sendDnt = true,
       noCache = false,
+      route = 'DIRECT',
+      proxyUrl = '',
+      strictProxy = false,
       textZoom = 100,
       highContrast = false,
       looseText = false,
       cosmeticScript = '',
       miniPlayerScript = '',
+      miniPlayerEnabled = false,
       rtcScript = '',
       earlyScripts = [],
       lateScripts = [],
@@ -288,6 +328,26 @@ async function startServer() {
       return;
     }
 
+    const originalHost = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    let usedRoute: 'DIRECT' | 'PROXY' = route === 'PROXY' ? 'PROXY' : 'DIRECT';
+    let proxyFallback = false;
+
+    if (usedRoute === 'PROXY') {
+      const reachable = await checkTcpReachable(String(proxyUrl || ''));
+      if (!reachable) {
+        if (strictProxy) {
+          res.status(503).json({
+            error:
+              'Proxy wajib aktif tetapi tidak terjangkau. Periksa alamat proxy di Pengaturan → Akses otomatis atau matikan mode wajib proxy.',
+            code: 'PROXY_UNREACHABLE',
+          });
+          return;
+        }
+        usedRoute = 'DIRECT';
+        proxyFallback = true;
+      }
+    }
+
     try {
       const headers: Record<string, string> = {
         'User-Agent':
@@ -296,6 +356,7 @@ async function startServer() {
             : 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
         Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/*,*/*;q=0.8',
         'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
+        'Upgrade-Insecure-Requests': '1',
       };
       if (sendDnt) {
         headers['DNT'] = '1';
@@ -314,6 +375,7 @@ async function startServer() {
       });
 
       const finalUrl = upstream.url || parsed.toString();
+      const finalHost = new URL(finalUrl).hostname.toLowerCase().replace(/^www\./, '');
       const contentType = (upstream.headers.get('content-type') || 'text/html').toLowerCase();
       const status = upstream.status;
 
@@ -321,14 +383,38 @@ async function startServer() {
         const buf = Buffer.from(await upstream.arrayBuffer());
         const b64 = buf.toString('base64');
         const imgHtml = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;background:#000;display:flex;align-items:center;justify-content:center;min-height:100vh}img{max-width:100%;max-height:100vh;object-fit:contain}</style></head><body><img src="data:${escapeHtml(contentType)};base64,${b64}" alt="" /></body></html>`;
-        res.json({ finalUrl, status, contentType, title: path.basename(new URL(finalUrl).pathname) || 'Gambar', html: imgHtml, textSample: '' });
+        res.json({
+          finalUrl,
+          originalHost,
+          finalHost,
+          status,
+          contentType,
+          title: path.basename(new URL(finalUrl).pathname) || 'Gambar',
+          html: imgHtml,
+          textSample: '',
+          rawTextLength: 0,
+          usedRoute,
+          proxyFallback,
+        });
         return;
       }
 
       if (!contentType.includes('html') && !contentType.includes('xml')) {
         const text = await upstream.text();
         const plainHtml = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;padding:16px;background:#111;color:#e5e5ea;font:13px/1.5 ui-monospace,monospace;white-space:pre-wrap;word-break:break-word}</style></head><body>${escapeHtml(text.slice(0, 100000))}</body></html>`;
-        res.json({ finalUrl, status, contentType, title: finalUrl, html: plainHtml, textSample: text.slice(0, 1200) });
+        res.json({
+          finalUrl,
+          originalHost,
+          finalHost,
+          status,
+          contentType,
+          title: finalUrl,
+          html: plainHtml,
+          textSample: text.slice(0, 1200),
+          rawTextLength: text.length,
+          usedRoute,
+          proxyFallback,
+        });
         return;
       }
 
@@ -339,15 +425,16 @@ async function startServer() {
       const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(rawHtml);
       const title = titleMatch
         ? titleMatch[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
-        : new URL(finalUrl).hostname;
+        : finalHost;
 
-      const textSample = rawHtml
+      const fullVisibleText = rawHtml
         .replace(/<script[\s\S]*?<\/script>/gi, ' ')
         .replace(/<style[\s\S]*?<\/style>/gi, ' ')
         .replace(/<[^>]+>/g, ' ')
         .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 1200);
+        .trim();
+      const rawTextLength = fullVisibleText.length;
+      const textSample = rawTextLength <= 1200 ? fullVisibleText : fullVisibleText.slice(0, 1200);
 
       const headInject = buildInjectedHeadHtml({
         finalUrl,
@@ -360,6 +447,7 @@ async function startServer() {
         finalUrl,
         cosmeticScript: String(cosmeticScript || ''),
         miniPlayerScript: String(miniPlayerScript || ''),
+        miniPlayerEnabled: Boolean(miniPlayerEnabled),
         rtcScript: String(rtcScript || ''),
         earlyScripts: Array.isArray(earlyScripts) ? earlyScripts.map(String) : [],
         lateScripts: Array.isArray(lateScripts) ? lateScripts.map(String) : [],
@@ -380,48 +468,28 @@ async function startServer() {
 
       res.json({
         finalUrl,
+        originalHost,
+        finalHost,
         status,
         contentType,
         title,
         html: patchedHtml,
         textSample,
+        rawTextLength,
+        usedRoute,
+        proxyFallback,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Koneksi gagal';
-      res.status(502).json({ error: msg });
+      res.status(502).json({ error: msg, usedRoute, proxyFallback });
     }
   });
 
   // TCP reachability check for configured proxy URL
   app.post('/api/proxy/test', async (req, res) => {
     const raw = String(req.body?.proxyUrl ?? '');
-    try {
-      const parsed = new URL(raw);
-      const port = Number(parsed.port);
-      const host = parsed.hostname;
-      if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
-        res.json({ reachable: false });
-        return;
-      }
-      const reachable = await new Promise<boolean>((resolve) => {
-        const socket = net.createConnection({ host, port, timeout: 1500 });
-        socket.on('connect', () => {
-          socket.destroy();
-          resolve(true);
-        });
-        socket.on('timeout', () => {
-          socket.destroy();
-          resolve(false);
-        });
-        socket.on('error', () => {
-          socket.destroy();
-          resolve(false);
-        });
-      });
-      res.json({ reachable });
-    } catch {
-      res.json({ reachable: false });
-    }
+    const reachable = await checkTcpReachable(raw);
+    res.json({ reachable });
   });
 
   // Egress IP check (matches checkProxyEgress in MainActivity.kt)

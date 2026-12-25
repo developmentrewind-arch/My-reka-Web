@@ -8,6 +8,7 @@ interface RulesSheetProps {
   onClose: () => void;
   onEditEntry: (entry: RuleEntry) => void;
   onAddRule: () => void;
+  onClearLearned?: () => void;
 }
 
 function modeLabel(m: Mode): string {
@@ -27,22 +28,33 @@ export const RulesSheet: React.FC<RulesSheetProps> = ({
   onClose,
   onEditEntry,
   onAddRule,
-}) => (
-  <Sheet open={open} title="Aturan situs" onClose={onClose}>
-    <SheetNote text="Otomatis: langsung dulu, proxy bila diblokir. Ketuk untuk mengubah. Aturan bertanda (dipelajari) dibuat ModeSL sendiri." />
-    {entries.length === 0 ? (
-      <SheetNote text="Belum ada aturan." />
-    ) : (
-      entries.map((e) => (
+  onClearLearned,
+}) => {
+  const hasLearned = entries.some((e) => e.learned);
+  return (
+    <Sheet open={open} title="Aturan situs" onClose={onClose}>
+      <SheetNote text="Otomatis: langsung dulu, proxy bila diblokir. Ketuk untuk mengubah. Aturan bertanda (dipelajari) dibuat ModeSL sendiri." />
+      {entries.length === 0 ? (
+        <SheetNote text="Belum ada aturan." />
+      ) : (
+        entries.map((e) => (
+          <SheetItem
+            key={e.host}
+            title={e.host}
+            value={modeLabel(e.mode)}
+            sub={e.learned ? 'dipelajari otomatis' : undefined}
+            onClick={() => onEditEntry(e)}
+          />
+        ))
+      )}
+      <SheetItem title="+ Tambah aturan" onClick={onAddRule} />
+      {hasLearned && onClearLearned ? (
         <SheetItem
-          key={e.host}
-          title={e.host}
-          value={modeLabel(e.mode)}
-          sub={e.learned ? 'dipelajari otomatis' : undefined}
-          onClick={() => onEditEntry(e)}
+          title="Hapus semua aturan otomatis"
+          destructive
+          onClick={onClearLearned}
         />
-      ))
-    )}
-    <SheetItem title="+ Tambah aturan" onClick={onAddRule} />
-  </Sheet>
-);
+      ) : null}
+    </Sheet>
+  );
+};

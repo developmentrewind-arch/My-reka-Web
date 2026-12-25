@@ -25,6 +25,7 @@ export const DEFAULT_PREFS: PrefsData = {
   debugWeb: false,
   noCache: false,
   systemAutofill: true,
+  miniPlayer: false,
 };
 
 export function loadPrefs(): PrefsData {

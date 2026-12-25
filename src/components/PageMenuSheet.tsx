@@ -10,12 +10,14 @@ interface PageMenuSheetProps {
   host: string | null;
   textZoom: number;
   desktop: boolean;
+  miniPlayer: boolean;
   speaking: boolean;
   siteMode: Mode;
   siteRoute: Route;
   siteLearned: boolean;
   onChangeTextZoom: (next: number) => void;
   onToggleDesktop: (on: boolean) => void;
+  onToggleMiniPlayer: (on: boolean) => void;
   onPickRule: (host: string) => void;
   onReaderMode: () => void;
   onToggleSpeak: () => void;
@@ -77,12 +79,14 @@ export const PageMenuSheet: React.FC<PageMenuSheetProps> = ({
   host,
   textZoom,
   desktop,
+  miniPlayer,
   speaking,
   siteMode,
   siteRoute,
   siteLearned,
   onChangeTextZoom,
   onToggleDesktop,
+  onToggleMiniPlayer,
   onPickRule,
   onReaderMode,
   onToggleSpeak,
@@ -166,6 +170,12 @@ export const PageMenuSheet: React.FC<PageMenuSheetProps> = ({
       ) : null}
 
       <SheetSection text="ModeSL" />
+      <SheetToggle
+        title="Pemutar mini video"
+        checked={miniPlayer}
+        sub="Tampilkan pemutar mini mengambang saat video diputar"
+        onChange={onToggleMiniPlayer}
+      />
       {isSuperUser ? (
         <SheetItem
           title="Keluar Mode Super User"
