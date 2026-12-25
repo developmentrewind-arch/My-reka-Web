@@ -1,0 +1,17 @@
+{
+  "appId": "com.reka.modesl",
+  "appName": "ModeSL by Reka",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}

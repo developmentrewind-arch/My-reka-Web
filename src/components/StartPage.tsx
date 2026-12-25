@@ -45,14 +45,26 @@ export const StartPage: React.FC<StartPageProps> = ({
   return (
     <div className="h-full w-full overflow-y-auto bg-black px-5 py-6">
       <div className="max-w-2xl mx-auto">
-        <h1 className="text-[22px] font-bold text-white">
-          {isSuperUser ? 'Mode Super User' : 'Favorit'}
-        </h1>
-        {isSuperUser ? (
-          <p className="text-[14px] text-[#8E8E93] mt-1">
-            Profil web dan data penjelajahan terpisah
-          </p>
-        ) : null}
+        <div className="flex items-center gap-3">
+          <img
+            src="/icons/icon-192.png"
+            alt="ModeSL by Reka"
+            referrerPolicy="no-referrer"
+            className="w-10 h-10 rounded-[11px] border border-[#38383A]/70 shadow-sm shrink-0 object-cover"
+          />
+          <div className="min-w-0">
+            <h1 className="text-[22px] font-bold text-white leading-tight">
+              {isSuperUser ? 'Mode Super User' : 'Favorit'}
+            </h1>
+            {isSuperUser ? (
+              <p className="text-[13px] text-[#8E8E93] mt-0.5">
+                Profil web dan data penjelajahan terpisah
+              </p>
+            ) : (
+              <p className="text-[13px] text-[#8E8E93] mt-0.5">ModeSL by Reka</p>
+            )}
+          </div>
+        </div>
 
         {favorites.length > 0 ? (
           <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 gap-y-4 gap-x-2 mt-4">

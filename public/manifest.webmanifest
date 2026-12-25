@@ -1,0 +1,23 @@
+{
+  "name": "ModeSL by Reka",
+  "short_name": "ModeSL",
+  "description": "Browser ringan dengan tampilan gelap ala Safari, pemblokir iklan, rute proxy otomatis, ekstensi skrip pengguna, Mode Super User, dan MiFi Manager.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#000000",
+  "theme_color": "#1C1C1E",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
