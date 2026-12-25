@@ -86,6 +86,7 @@ export interface PrefsData {
   noCache: boolean;
   systemAutofill: boolean;
   miniPlayer: boolean;
+  routerHost: string;
 }
 
 export interface RuleEntry {

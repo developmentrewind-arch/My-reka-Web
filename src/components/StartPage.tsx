@@ -1,4 +1,5 @@
 import React from 'react';
+import { Wifi } from 'lucide-react';
 import { Bookmark, TILE_COLORS } from '../types';
 
 interface StartPageProps {
@@ -6,9 +7,11 @@ interface StartPageProps {
   favorites: Bookmark[];
   blockedCount: number;
   learnedCount: number;
+  routerHost: string;
   onNavigate: (url: string) => void;
   onFavoriteOptions: (bookmark: Bookmark) => void;
   onOpenSettings: () => void;
+  onOpenMifiStudio: () => void;
 }
 
 function hashColor(host: string): string {
@@ -33,9 +36,11 @@ export const StartPage: React.FC<StartPageProps> = ({
   favorites,
   blockedCount,
   learnedCount,
+  routerHost,
   onNavigate,
   onFavoriteOptions,
   onOpenSettings,
+  onOpenMifiStudio,
 }) => {
   return (
     <div className="h-full w-full overflow-y-auto bg-black px-5 py-6">
@@ -102,6 +107,25 @@ export const StartPage: React.FC<StartPageProps> = ({
           <div className="text-[14px] text-[#8E8E93] mt-0.5 tabular-nums">
             {learnedCount} situs dialihkan otomatis lewat proxy
           </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenMifiStudio}
+          className="mt-3 w-full text-left rounded-[14px] bg-[#1C1C1E] px-4 py-3.5 hover:bg-[#242426] active:bg-[#2C2C2E] transition-colors cursor-pointer flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-[#0A84FF]/15 text-[#0A84FF] flex items-center justify-center shrink-0">
+              <Wifi className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[16px] font-bold text-white">MiFi Manager · M6 Studio</div>
+              <div className="text-[13px] text-[#8E8E93] mt-0.5 truncate">
+                Kelola Wi-Fi, sinyal, APN, perangkat &amp; keamanan router ({routerHost})
+              </div>
+            </div>
+          </div>
+          <span className="text-[13px] font-semibold text-[#0A84FF] shrink-0">Buka</span>
         </button>
       </div>
     </div>

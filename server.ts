@@ -1,5 +1,6 @@
 import express from 'express';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
@@ -297,6 +298,113 @@ async function checkTcpReachable(rawProxyUrl: string): Promise<boolean> {
   }
 }
 
+function isAllowedRouterHost(rawHost: string): string | null {
+  const cleaned = rawHost
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/[/#?].*$/, '');
+  if (!cleaned || !/^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(cleaned)) return null;
+  const hostOnly = cleaned.split(':')[0].toLowerCase();
+  if (hostOnly === 'localhost' || hostOnly.endsWith('.localhost')) return null;
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostOnly);
+  if (ipv4Match) {
+    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
+    if (a === 0 || a === 127) return null;
+    if (a === 169 && b === 254) return null;
+  }
+  return cleaned;
+}
+
+async function probeRouterHost(host: string): Promise<{
+  host: string;
+  reachable: boolean;
+  isMiFiApi: boolean;
+  label: string;
+  latencyMs: number;
+}> {
+  const started = Date.now();
+  const [hostname, portStr] = host.split(':');
+  const port = portStr ? Number(portStr) : 80;
+
+  const tcpOk = await new Promise<boolean>((resolve) => {
+    const socket = net.createConnection({ host: hostname, port, timeout: 1100 });
+    socket.on('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.on('timeout', () => {
+      socket.destroy();
+      resolve(false);
+    });
+    socket.on('error', () => {
+      socket.destroy();
+      resolve(false);
+    });
+  });
+
+  if (!tcpOk) {
+    return {
+      host,
+      reachable: false,
+      isMiFiApi: false,
+      label: 'Tidak terjangkau',
+      latencyMs: Date.now() - started,
+    };
+  }
+
+  // Probe HiMiFi / M6 JSON API without sending credentials
+  let isMiFiApi = false;
+  try {
+    const resp = await fetch(`http://${host}/himiapi/json`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json, text/plain, */*',
+        'Content-Type': 'application/json;charset=UTF-8',
+      },
+      body: JSON.stringify({ cmdid: 'getallstatus', sessionId: '' }),
+      signal: AbortSignal.timeout(1400),
+    });
+    const text = await resp.text();
+    if (text.includes('"reply"') || text.includes('SessionOut') || text.includes('cmdid')) {
+      isMiFiApi = true;
+    }
+  } catch {
+    // Reachable on port 80, but not HiMiFi JSON API
+  }
+
+  return {
+    host,
+    reachable: true,
+    isMiFiApi,
+    label: isMiFiApi ? 'Router MiFi M6 (API terdeteksi)' : 'Server / Gateway HTTP aktif',
+    latencyMs: Date.now() - started,
+  };
+}
+
+function collectNetworkInterfaces(): {
+  interfaces: Array<{ name: string; address: string; subnet: string }>;
+  gatewayHints: string[];
+} {
+  const nets = os.networkInterfaces();
+  const interfaces: Array<{ name: string; address: string; subnet: string }> = [];
+  const gatewayHints = new Set<string>();
+
+  for (const [name, list] of Object.entries(nets)) {
+    if (!list) continue;
+    for (const info of list) {
+      if (info.family !== 'IPv4' || info.internal) continue;
+      const parts = info.address.split('.');
+      if (parts.length !== 4) continue;
+      const subnet = `${parts[0]}.${parts[1]}.${parts[2]}.0/24`;
+      interfaces.push({ name, address: info.address, subnet });
+      const gw = `${parts[0]}.${parts[1]}.${parts[2]}.1`;
+      if (gw !== info.address) gatewayHints.add(gw);
+    }
+  }
+
+  return { interfaces, gatewayHints: Array.from(gatewayHints) };
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
@@ -541,6 +649,97 @@ async function startServer() {
         error: `Pemeriksaan IP gagal: ${err instanceof Error ? err.message : 'koneksi tidak tersedia'}`,
       });
     }
+  });
+
+  // MiFi Manager M6 JSON API proxy (/himiapi/json)
+  app.post('/api/router-proxy', async (req, res) => {
+    const rawHost = String(req.headers['x-router-host'] ?? '192.168.100.1');
+    const targetHost = isAllowedRouterHost(rawHost);
+    if (!targetHost) {
+      res.status(400).json({ reply: 'error', message: 'Alamat router tidak valid.' });
+      return;
+    }
+    try {
+      const authHeader = String(req.headers['authorization'] ?? '');
+      const upstream = await fetch(`http://${targetHost}/himiapi/json`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json, text/plain, */*',
+          'Content-Type': 'application/json;charset=UTF-8',
+          Authorization: authHeader,
+        },
+        body: JSON.stringify(req.body ?? {}),
+        signal: AbortSignal.timeout(8000),
+      });
+      const text = await upstream.text();
+      res.status(upstream.status).setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.send(text);
+    } catch {
+      res.status(502).json({ error: 'Router unreachable' });
+    }
+  });
+
+  // Automatic network, proxy, and connected router/server detection for Super User
+  app.post('/api/network/detect', async (req, res) => {
+    const proxyUrl = String(req.body?.proxyUrl ?? '');
+    const customRouterHost = isAllowedRouterHost(String(req.body?.customRouterHost ?? ''));
+    const { interfaces, gatewayHints } = collectNetworkInterfaces();
+
+    const candidateSet = new Set<string>();
+    if (customRouterHost) candidateSet.add(customRouterHost);
+    gatewayHints.forEach((h) => candidateSet.add(h));
+    ['192.168.100.1', '192.168.8.1', '192.168.1.1', '192.168.0.1', '192.168.43.1', '10.0.0.1'].forEach(
+      (h) => candidateSet.add(h)
+    );
+    const candidates = Array.from(candidateSet).slice(0, 8);
+
+    const [proxyReachable, internetResult, probedRouters] = await Promise.all([
+      proxyUrl ? checkTcpReachable(proxyUrl) : Promise.resolve(false),
+      (async () => {
+        try {
+          const resp = await fetch('https://ipapi.co/json/', {
+            headers: { 'User-Agent': 'ModeSL-Web/2.1.0' },
+            signal: AbortSignal.timeout(2500),
+          });
+          if (!resp.ok) return { online: false as const };
+          const json = (await resp.json()) as {
+            ip?: string;
+            city?: string;
+            region?: string;
+            country_name?: string;
+          };
+          const location = [json.city, json.region, json.country_name]
+            .filter((v): v is string => Boolean(v && v.trim()))
+            .filter((v, idx, arr) => arr.indexOf(v) === idx)
+            .join(', ');
+          const isJakarta =
+            (json.city || '').toLowerCase().includes('jakarta') ||
+            (json.region || '').toLowerCase().includes('jakarta');
+          return {
+            online: true as const,
+            ip: json.ip || undefined,
+            location: location || undefined,
+            isJakarta,
+          };
+        } catch {
+          return { online: false as const };
+        }
+      })(),
+      Promise.all(candidates.map((h) => probeRouterHost(h))),
+    ]);
+
+    const sortedRouters = probedRouters
+      .filter((r) => r.reachable)
+      .sort((a, b) => Number(b.isMiFiApi) - Number(a.isMiFiApi) || a.latencyMs - b.latencyMs);
+
+    res.json({
+      proxy: { url: proxyUrl, reachable: proxyReachable },
+      internet: internetResult,
+      interfaces,
+      routers: sortedRouters,
+      recommendedRoute: proxyReachable ? 'PROXY' : 'DIRECT',
+      detectedAt: Date.now(),
+    });
   });
 
   // Greasy Fork extension search

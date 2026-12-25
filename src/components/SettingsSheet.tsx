@@ -22,6 +22,7 @@ interface SettingsSheetProps {
   onChangeTextZoom: (next: number) => void;
   onToggleSpeak: () => void;
   onOpenExtensions: () => void;
+  onOpenMifiStudio: () => void;
   onOpenSuperUser: () => void;
   onCheckUpdate: () => void;
 }
@@ -45,6 +46,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   onChangeTextZoom,
   onToggleSpeak,
   onOpenExtensions,
+  onOpenMifiStudio,
   onOpenSuperUser,
   onCheckUpdate,
 }) => {
@@ -63,6 +65,15 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
         checked={prefs.miniPlayer}
         sub="Tampilkan pemutar mini mengambang saat video diputar"
         onChange={onToggleMiniPlayer}
+      />
+      <SheetItem
+        title="MiFi Manager (M6 Studio)"
+        value={prefs.routerHost}
+        sub="Kelola Wi-Fi, sinyal, APN, perangkat & keamanan router"
+        onClick={() => {
+          onClose();
+          onOpenMifiStudio();
+        }}
       />
 
       <SheetSection text="Akses otomatis" />
