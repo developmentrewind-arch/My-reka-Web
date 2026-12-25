@@ -30,6 +30,93 @@ const FLOATING = `function sweep(){
 }
 setTimeout(sweep, 800); setTimeout(sweep, 3000);`;
 
+const ANTI_POPUP = `var origOpen = window.open;
+window.open = function(){ return null; };
+setTimeout(function(){
+  var overlays = document.querySelectorAll('[class*="popup"],[class*="modal-ad"],[id*="popup"]');
+  for (var i = 0; i < overlays.length; i++) {
+    var el = overlays[i], st = getComputedStyle(el);
+    if ((st.position === 'fixed' || st.position === 'absolute') && parseInt(st.zIndex || '0', 10) >= 500 && !el.querySelector('video,form,input')) {
+      el.style.setProperty('display', 'none', 'important');
+    }
+  }
+}, 900);`;
+
+const LAZY_IMAGES = `function markLazy(){
+  var imgs = document.querySelectorAll('img');
+  for (var i = 0; i < imgs.length; i++) {
+    if (!imgs[i].getAttribute('loading')) imgs[i].setAttribute('loading', 'lazy');
+  }
+}
+markLazy();
+setTimeout(markLazy, 1500);`;
+
+const VIDEO_SPEED = `function attachSpeed(){
+  var vids = document.querySelectorAll('video');
+  for (var i = 0; i < vids.length; i++) {
+    var v = vids[i];
+    if (v.dataset.modeslSpeed) continue;
+    v.dataset.modeslSpeed = '1';
+    var bar = document.createElement('div');
+    bar.style.cssText = 'position:relative;display:inline-flex;gap:4px;margin:4px 0;z-index:99999;';
+    [1, 1.5, 2].forEach(function(spd){
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = spd + 'x';
+      b.style.cssText = 'padding:3px 8px;border:0;border-radius:6px;background:#2C2C2E;color:#fff;font:12px sans-serif;cursor:pointer;';
+      b.addEventListener('click', function(e){
+        e.preventDefault(); e.stopPropagation();
+        v.playbackRate = spd;
+      });
+      bar.appendChild(b);
+    });
+    if (v.parentNode) v.parentNode.insertBefore(bar, v.nextSibling);
+  }
+}
+setTimeout(attachSpeed, 1000);
+setTimeout(attachSpeed, 3000);`;
+
+const FOCUS_READ = `var s = document.createElement('style');
+s.textContent = 'aside,[class*="sidebar"],[class*="related-posts"],[class*="cookie-banner"],[id*="cookie"]{opacity:0.25!important;transition:opacity .2s}aside:hover,[class*="sidebar"]:hover{opacity:1!important}main,article{max-width:780px!important;margin-left:auto!important;margin-right:auto!important}';
+(document.head || document.documentElement).appendChild(s);`;
+
+const SCROLL_TOP = `if (!document.getElementById('modesl-scroll-top')) {
+  var btn = document.createElement('button');
+  btn.id = 'modesl-scroll-top';
+  btn.type = 'button';
+  btn.textContent = '↑';
+  btn.setAttribute('aria-label', 'Kembali ke atas');
+  btn.style.cssText = 'position:fixed;right:14px;bottom:68px;z-index:2147483640;width:38px;height:38px;border:0;border-radius:999px;background:rgba(28,28,30,.92);color:#fff;font:bold 18px sans-serif;box-shadow:0 2px 10px #0006;cursor:pointer;display:none;';
+  btn.addEventListener('click', function(){ window.scrollTo({ top: 0, behavior: 'smooth' }); });
+  document.body && document.body.appendChild(btn);
+  window.addEventListener('scroll', function(){
+    btn.style.display = window.scrollY > 450 ? 'block' : 'none';
+  }, { passive: true });
+}`;
+
+const SHOW_PASS = `function enhanceInputs(){
+  var inputs = document.querySelectorAll('input[type="password"]');
+  for (var i = 0; i < inputs.length; i++) {
+    var inp = inputs[i];
+    if (inp.dataset.modeslEye) continue;
+    inp.dataset.modeslEye = '1';
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = 'Lihat';
+    b.style.cssText = 'margin-left:6px;padding:2px 8px;border:0;border-radius:6px;background:#3A3A3C;color:#fff;font:11px sans-serif;cursor:pointer;';
+    (function(target, btn){
+      btn.addEventListener('click', function(e){
+        e.preventDefault();
+        var show = target.type === 'password';
+        target.type = show ? 'text' : 'password';
+        btn.textContent = show ? 'Sembunyi' : 'Lihat';
+      });
+    })(inp, b);
+    inp.parentNode && inp.parentNode.insertBefore(b, inp.nextSibling);
+  }
+}
+setTimeout(enhanceInputs, 800);`;
+
 export const BUILTIN_SCRIPTS: UserScript[] = [
   {
     id: 'b_cosmetic',
@@ -39,6 +126,10 @@ export const BUILTIN_SCRIPTS: UserScript[] = [
     enabled: true,
     atStart: true,
     builtin: true,
+    category: 'Privasi',
+    description:
+      'Menghilangkan slot, spanduk, dan bingkai iklan umum (Google Ads, DoubleClick, dan container iklan) agar halaman lebih bersih dan ringan.',
+    note: 'Sangat disarankan tetap aktif untuk pengalaman menjelajah tercepat.',
   },
   {
     id: 'b_copy',
@@ -48,6 +139,10 @@ export const BUILTIN_SCRIPTS: UserScript[] = [
     enabled: false,
     atStart: true,
     builtin: true,
+    category: 'Utilitas',
+    description:
+      'Membuka kembali fitur blok, salin (copy), dan menu klik kanan di situs berita atau artikel yang menguncinya.',
+    note: 'Cocok diaktifkan saat Anda sering menyalin referensi atau kutipan teks.',
   },
   {
     id: 'b_dark',
@@ -57,6 +152,10 @@ export const BUILTIN_SCRIPTS: UserScript[] = [
     enabled: false,
     atStart: true,
     builtin: true,
+    category: 'Tampilan',
+    description:
+      'Mengubah halaman berlatar putih terang menjadi gelap secara otomatis sambil menjaga warna foto dan video tetap normal.',
+    note: 'Bisa sedikit mengubah tampilan situs yang sudah memiliki tema gelap bawaan.',
   },
   {
     id: 'b_float',
@@ -66,8 +165,226 @@ export const BUILTIN_SCRIPTS: UserScript[] = [
     enabled: false,
     atStart: false,
     builtin: true,
+    category: 'Membaca',
+    description:
+      'Menyapu banner promosi atau ajakan mengambang berposisi fixed/sticky agar tidak menutupi teks bacaan di layar kecil.',
+    note: 'Eksperimen: pada sebagian situs bisa menyembunyikan tombol melayang non-navigasi.',
   },
 ];
+
+export const CURATED_EXTENSIONS: UserScript[] = [
+  {
+    id: 'c_anti_popup',
+    name: 'Pelindung anti-pop-up ringan',
+    match: '*',
+    code: ANTI_POPUP,
+    enabled: true,
+    atStart: true,
+    builtin: false,
+    category: 'Privasi',
+    description:
+      'Mencegah jendela pop-up paksa dan menutup lapisan overlay iklan yang mengganggu tanpa menyentuh formulir atau pemutar video.',
+    note: 'Aman dipakai sehari-hari di hampir semua situs.',
+  },
+  {
+    id: 'c_lazy_images',
+    name: 'Hemat data & muat gambar bertahap',
+    match: '*',
+    code: LAZY_IMAGES,
+    enabled: true,
+    atStart: false,
+    builtin: false,
+    category: 'Performa',
+    description:
+      'Mengaktifkan pemuatan bertahap (lazy loading) untuk gambar sehingga halaman berat terbuka lebih cepat dan menghemat kuota data.',
+    note: 'Sangat ideal di koneksi seluler atau MiFi.',
+  },
+  {
+    id: 'c_video_speed',
+    name: 'Kontrol kecepatan video (1x / 1.5x / 2x)',
+    match: '*',
+    code: VIDEO_SPEED,
+    enabled: true,
+    atStart: false,
+    builtin: false,
+    category: 'Media',
+    description:
+      'Menambahkan tombol cepat pengatur kecepatan putar 1x, 1.5x, dan 2x tepat di bawah video HTML5 untuk mempercepat tontonan atau kuliah.',
+    note: 'Ringan dan tidak mengganggu pemutar mini video.',
+  },
+  {
+    id: 'c_focus_read',
+    name: 'Baca fokus & redam sidebar',
+    match: '*',
+    code: FOCUS_READ,
+    enabled: true,
+    atStart: false,
+    builtin: false,
+    category: 'Membaca',
+    description:
+      'Memusatkan kolom artikel utama dan meredupkan sidebar/banner cookie yang mengalihkan perhatian (tetap tampil penuh saat disentuh).',
+    note: 'Nyaman untuk membaca blog, dokumentasi, dan berita panjang.',
+  },
+  {
+    id: 'c_scroll_top',
+    name: 'Tombol cepat kembali ke atas',
+    match: '*',
+    code: SCROLL_TOP,
+    enabled: true,
+    atStart: false,
+    builtin: false,
+    category: 'Navigasi',
+    description:
+      'Menampilkan tombol panah atas (↑) di pojok kanan bawah saat Anda menggulir halaman cukup jauh ke bawah.',
+    note: 'Hanya muncul ketika diperlukan agar layar tetap lega.',
+  },
+  {
+    id: 'c_show_pass',
+    name: 'Tombol lihat sandi saat mengetik',
+    match: '*',
+    code: SHOW_PASS,
+    enabled: true,
+    atStart: false,
+    builtin: false,
+    category: 'Utilitas',
+    description:
+      'Menambahkan tombol Lihat/Sembunyi di samping kolom kata sandi pada situs yang tidak menyediakannya agar terhindar dari salah ketik.',
+    note: 'Berjalan lokal di halaman tanpa mengirim data ke mana pun.',
+  },
+];
+
+export interface ExtensionRecommendation {
+  script: UserScript;
+  reason: string;
+  installed: boolean;
+  priority: number;
+}
+
+export interface ExtensionPreset {
+  id: string;
+  name: string;
+  description: string;
+  builtinOn: string[];
+  curatedIds: string[];
+}
+
+export const EXTENSION_PRESETS: ExtensionPreset[] = [
+  {
+    id: 'balanced',
+    name: 'Seimbang (Disarankan)',
+    description: 'Paling pas untuk pemakaian harian: blokir iklan, anti-pop-up, dan hemat kuota.',
+    builtinOn: ['b_cosmetic'],
+    curatedIds: ['c_anti_popup', 'c_lazy_images'],
+  },
+  {
+    id: 'reading',
+    name: 'Mode Baca Nyaman',
+    description: 'Fokus artikel panjang: bersihkan iklan, redam sidebar, aktifkan salin teks, dan tombol ke atas.',
+    builtinOn: ['b_cosmetic', 'b_copy'],
+    curatedIds: ['c_focus_read', 'c_scroll_top', 'c_lazy_images'],
+  },
+  {
+    id: 'media',
+    name: 'Mode Video & Media',
+    description: 'Nonton lebih nyaman dengan blokir iklan, anti-pop-up, dan tombol kecepatan video 1x–2x.',
+    builtinOn: ['b_cosmetic'],
+    curatedIds: ['c_anti_popup', 'c_video_speed'],
+  },
+  {
+    id: 'minimal',
+    name: 'Minimal (Super Ringan)',
+    description: 'Hanya mengaktifkan penyembunyi kotak iklan bawaan untuk performa maksimal.',
+    builtinOn: ['b_cosmetic'],
+    curatedIds: [],
+  },
+];
+
+export function getExtensionRecommendations(
+  installed: UserScript[],
+  currentHost: string | null,
+  options?: { adBlock?: boolean; ramSaver?: boolean }
+): ExtensionRecommendation[] {
+  const host = (currentHost ?? '').toLowerCase();
+  const isMedia = /youtube|youtu\.be|vimeo|twitch|tiktok|bilibili|dailymotion|video|stream/.test(host);
+  const isReading = /wikipedia|medium|news|kompas|detik|tribun|tempo|blog|docs|github|stackoverflow|reddit/.test(host);
+  const isPortal = /login|signin|auth|account|bank|mail|admin/.test(host);
+
+  const installedIds = new Set(installed.map((s) => s.id));
+  const installedMap = new Map(installed.map((s) => [s.id, s]));
+
+  const picks: ExtensionRecommendation[] = [];
+
+  const pushPick = (script: UserScript, reason: string, priority: number) => {
+    const existing = installedMap.get(script.id);
+    if (existing?.enabled) return; // already active
+    picks.push({
+      script: existing ?? script,
+      reason,
+      installed: installedIds.has(script.id),
+      priority,
+    });
+  };
+
+  if (options?.adBlock !== false) {
+    pushPick(
+      BUILTIN_SCRIPTS[0],
+      'Paling penting untuk menghilangkan kotak iklan agar halaman lebih bersih dan cepat.',
+      100
+    );
+  }
+  if (isMedia) {
+    pushPick(
+      CURATED_EXTENSIONS.find((s) => s.id === 'c_video_speed')!,
+      `Cocok untuk situs media (${host.replace(/^www\./, '')}) agar Anda bisa mengatur kecepatan video.`,
+      95
+    );
+  }
+  if (isReading) {
+    pushPick(
+      CURATED_EXTENSIONS.find((s) => s.id === 'c_focus_read')!,
+      `Ideal untuk membaca nyaman di ${host.replace(/^www\./, '')} tanpa gangguan sidebar.`,
+      92
+    );
+    pushPick(
+      BUILTIN_SCRIPTS[1],
+      'Memudahkan menyalin kutipan atau referensi dari artikel.',
+      82
+    );
+  }
+  if (isPortal) {
+    pushPick(
+      CURATED_EXTENSIONS.find((s) => s.id === 'c_show_pass')!,
+      'Membantu memeriksa ketikan kata sandi di halaman masuk.',
+      90
+    );
+  }
+  if (options?.ramSaver !== false) {
+    pushPick(
+      CURATED_EXTENSIONS.find((s) => s.id === 'c_lazy_images')!,
+      'Selaras dengan mode Hemat RAM untuk mempercepat muat halaman dan hemat kuota.',
+      85
+    );
+  }
+  pushPick(
+    CURATED_EXTENSIONS.find((s) => s.id === 'c_anti_popup')!,
+    'Melindungi dari pop-up paksa dan overlay yang mengganggu.',
+    88
+  );
+  pushPick(
+    CURATED_EXTENSIONS.find((s) => s.id === 'c_scroll_top')!,
+    'Praktis saat menjelajahi halaman panjang di layar ponsel.',
+    70
+  );
+  pushPick(
+    BUILTIN_SCRIPTS[2],
+    'Mengurangi silau layar saat membaca situs berlatar putih di malam hari.',
+    65
+  );
+
+  return picks
+    .sort((a, b) => b.priority - a.priority)
+    .slice(0, 4);
+}
 
 export function scriptMatchesHost(script: UserScript, host: string | null | undefined): boolean {
   const h = (host ?? '').toLowerCase();
@@ -101,7 +418,18 @@ export class ScriptManager {
       ...b,
       enabled: this.store.builtinEnabled(b.id, b.enabled),
     }));
-    return [...builtins, ...this.store.userScripts()];
+    const curatedMeta = new Map(CURATED_EXTENSIONS.map((c) => [c.id, c]));
+    const user = this.store.userScripts().map((s) => {
+      const meta = curatedMeta.get(s.id);
+      if (!meta) return s;
+      return {
+        ...s,
+        description: s.description || meta.description,
+        category: s.category || meta.category,
+        note: s.note || meta.note,
+      };
+    });
+    return [...builtins, ...user];
   }
 
   setEnabled(script: UserScript, on: boolean): void {
@@ -121,6 +449,43 @@ export class ScriptManager {
     if (idx >= 0) list[idx] = { ...script, builtin: false };
     else list.push({ ...script, builtin: false });
     this.store.saveUserScripts(list);
+  }
+
+  installOrEnable(script: UserScript): void {
+    if (script.builtin) {
+      this.store.setBuiltinEnabled(script.id, true);
+      return;
+    }
+    const list = this.store.userScripts();
+    const idx = list.findIndex((item) => item.id === script.id);
+    if (idx >= 0) {
+      list[idx] = { ...list[idx], enabled: true };
+    } else {
+      list.push({ ...script, enabled: true, builtin: false });
+    }
+    this.store.saveUserScripts(list);
+  }
+
+  applyPreset(preset: ExtensionPreset): void {
+    const builtinOn = new Set(preset.builtinOn);
+    BUILTIN_SCRIPTS.forEach((b) => {
+      this.store.setBuiltinEnabled(b.id, builtinOn.has(b.id));
+    });
+    const curatedIds = new Set(preset.curatedIds);
+    const current = this.store.userScripts();
+    const updated = current.map((s) =>
+      CURATED_EXTENSIONS.some((c) => c.id === s.id)
+        ? { ...s, enabled: curatedIds.has(s.id) }
+        : s
+    );
+    preset.curatedIds.forEach((id) => {
+      const template = CURATED_EXTENSIONS.find((c) => c.id === id);
+      if (!template) return;
+      if (!updated.some((s) => s.id === id)) {
+        updated.push({ ...template, enabled: true, builtin: false });
+      }
+    });
+    this.store.saveUserScripts(updated);
   }
 
   delete(id: string): void {

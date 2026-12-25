@@ -15,7 +15,12 @@ import { MifiApp } from './mifi/MifiApp';
 import { adBlocker, COSMETIC_SCRIPT } from './lib/adblocker';
 import { loadPrefs, savePrefs } from './lib/prefs';
 import { BLOCK_STATUS, Router, SOFT_BLOCK_STATUS } from './lib/router';
-import { RTC_JS, ScriptManager, VIDEO_MINI_PLAYER_JS } from './lib/scripts';
+import {
+  getExtensionRecommendations,
+  RTC_JS,
+  ScriptManager,
+  VIDEO_MINI_PLAYER_JS,
+} from './lib/scripts';
 import { defaultStore, storeForProfile } from './lib/store';
 import {
   APP_VERSION,
@@ -1470,6 +1475,10 @@ export function App() {
   const visits = currentStore.visits();
   const downloads = currentStore.downloads();
   const allScripts = scriptsRef.current.all();
+  const extensionRecommendations = getExtensionRecommendations(allScripts, currentHost, {
+    adBlock: prefs.adBlock,
+    ramSaver: prefs.ramSaver,
+  });
   const ruleEntries = routerRef.current.entries();
 
   return (
@@ -1736,10 +1745,22 @@ export function App() {
         open={extensionsOpen}
         onClose={() => setExtensionsOpen(false)}
         scripts={allScripts}
+        recommendations={extensionRecommendations}
         currentHost={currentHost}
         onToggleScript={(s, on) => {
           scriptsRef.current.setEnabled(s, on);
           bumpStore();
+          snack(`${s.name} ${on ? 'diaktifkan' : 'dimatikan'}. Muat ulang halaman.`);
+        }}
+        onInstallRecommended={(s) => {
+          scriptsRef.current.installOrEnable(s);
+          bumpStore();
+          snack(`${s.name} diaktifkan. Muat ulang halaman.`);
+        }}
+        onApplyPreset={(preset) => {
+          scriptsRef.current.applyPreset(preset);
+          bumpStore();
+          snack(`Paket "${preset.name}" diterapkan. Muat ulang halaman.`);
         }}
         onAddScript={() =>
           setModal({
@@ -1788,6 +1809,7 @@ export function App() {
             },
           })
         }
+        onQuickSearch={(keyword) => searchExtensions(keyword, null)}
         onSearchForSite={(h) => searchExtensions(null, h)}
       />
 

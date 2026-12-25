@@ -99,7 +99,7 @@ export const SheetItem: React.FC<SheetItemProps> = ({
             {title}
           </div>
           {sub ? (
-            <div className="text-[13px] text-[#8E8E93] leading-snug mt-0.5 break-words">
+            <div className="text-[13px] text-[#8E8E93] leading-snug mt-0.5 break-words whitespace-pre-line">
               {sub}
             </div>
           ) : null}
@@ -161,7 +161,7 @@ export const SheetToggle: React.FC<SheetToggleProps> = ({
         <div className="flex-1 min-w-0 pr-3">
           <div className="text-[16px] text-white leading-snug">{title}</div>
           {sub ? (
-            <div className="text-[13px] text-[#8E8E93] leading-snug mt-0.5 break-words">
+            <div className="text-[13px] text-[#8E8E93] leading-snug mt-0.5 break-words whitespace-pre-line">
               {sub}
             </div>
           ) : null}

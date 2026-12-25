@@ -32,6 +32,9 @@ export interface UserScript {
   enabled: boolean;
   atStart: boolean;
   builtin: boolean;
+  description?: string;
+  category?: string;
+  note?: string;
 }
 
 export interface BrowserProfile {
